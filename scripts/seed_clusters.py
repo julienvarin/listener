@@ -38,7 +38,7 @@ def load_key(value: str) -> bytes:
 def main() -> None:
     sys.path.insert(0, str(Path(__file__).parent))
     from build_data import decrypt
-    from collection_map import describe, embed, feature_matrix, hierarchy
+    from collection_map import auto_name, describe, embed, feature_matrix, hierarchy
 
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -55,7 +55,7 @@ def main() -> None:
 
     if args.cmd == "draft":
         releases = decrypt(Path(args.bundle).read_bytes(), args.password)["releases"]
-        region, mini = hierarchy(embed(feature_matrix(releases)))
+        region, mini, basis = hierarchy(embed(feature_matrix(releases)), releases)
         clusters = []
         for m in sorted(set(mini.tolist())):
             members = [r for r, x in zip(releases, mini) if x == m]
@@ -63,6 +63,8 @@ def main() -> None:
             info.update(
                 id=m,
                 region=int(region[mini == m][0]),
+                basis=basis.get(m),  # the field this mini was split on (decade/country/label), or null for similarity
+                suggested_name=auto_name(info, basis.get(m)),
                 artists=Counter(a for r in members for a in r["artists"] if a.lower() not in ("various", "unknown artist")).most_common(6),
                 examples=[f"{r['artists'][0] if r['artists'] else '?'} - {r['title']}" for r in members[:8]],
                 notes=[r["notes"]["Notes"][:80] for r in members if (r.get("notes") or {}).get("Notes")][:6],

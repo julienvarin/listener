@@ -99,17 +99,74 @@ def by_size(labels: np.ndarray) -> np.ndarray:
     return np.array([rank[c] for c in labels])
 
 
-def hierarchy(z: np.ndarray, n_regions: int = 12, mini_size: int = 45) -> tuple:
+def _decade(r: dict) -> str:
+    return f"{r['year'] // 10 * 10}s" if r.get("year") else ""
+
+
+def _country(r: dict) -> str:
+    return r.get("country") or ""
+
+
+def _label(r: dict) -> str:
+    return next((l["name"] for l in r["labels"] if real_label(l["name"])), "")
+
+
+def _facet_split(members: list, key, min_sub: int) -> np.ndarray | None:
+    """Group a region's records by a single field (decade, country or label). Used when the
+    records are too alike for similarity to separate them, so at least the split is nameable.
+    Keeps every group with enough records, folds the long tail into one "other" mini or the
+    biggest group, and only accepts the split when two real groups cover most of the region."""
+    groups: dict = {}
+    for i, r in enumerate(members):
+        groups.setdefault(key(r) or None, []).append(i)
+    big = sorted((v for v, ix in groups.items() if v is not None and len(ix) >= min_sub), key=lambda v: -len(groups[v]))
+    if len(big) < 2 or sum(len(groups[v]) for v in big) < 0.6 * len(members):
+        return None
+    out = np.full(len(members), -1, dtype=int)
+    for lab, v in enumerate(big):
+        for i in groups[v]:
+            out[i] = lab
+    rest = np.where(out < 0)[0]
+    out[rest] = len(big) if len(rest) >= min_sub else 0
+    return out
+
+
+def _split(zr: np.ndarray, members: list, target: int, min_sub: int) -> tuple:
+    """Divide one region into mini clusters. Similarity (the embedding) leads; when it only
+    yields a lopsided or single-themed split, fall back to decade, then country, then label."""
+    n = len(members)
+    if n < 2 * min_sub:
+        return np.zeros(n, dtype=int), None
+    k = max(2, min(n // min_sub, round(n / target)))
+    km = KMeans(k, n_init=10, random_state=0).fit_predict(zr)
+    counts = np.bincount(km)
+    names = {c: auto_name(describe([members[i] for i in np.where(km == c)[0]], members)) for c in range(k)}
+    if counts.min() >= min_sub and len(set(names.values())) >= 2:
+        return km, None
+    for basis, key in (("decade", _decade), ("country", _country), ("label", _label)):
+        fac = _facet_split(members, key, min_sub)
+        if fac is not None:
+            return fac, basis
+    return (km, None) if counts.min() >= min_sub else (np.zeros(n, dtype=int), None)
+
+
+def hierarchy(z: np.ndarray, releases: list, n_regions: int = 12, target: int = 22, min_sub: int = 6) -> tuple:
+    """Two levels: regions from the embedding, then mini clusters inside each region. Returns the
+    region and mini label per record, plus the facet ("decade"/"country"/"label") each mini was
+    split on, so names can reflect it; None where similarity did the splitting."""
     region = by_size(KMeans(min(n_regions, len(z)), n_init=10, random_state=0).fit_predict(z))
     mini = np.zeros(len(z), dtype=int)
+    basis: dict = {}
     next_id = 0
     for reg in range(region.max() + 1):
         idx = np.where(region == reg)[0]
-        k = max(1, round(len(idx) / mini_size)) if len(idx) >= 60 else 1
-        sub = by_size(KMeans(k, n_init=10, random_state=0).fit_predict(z[idx])) if k > 1 else np.zeros(len(idx), dtype=int)
+        sub, b = _split(z[idx], [releases[i] for i in idx], target, min_sub)
+        sub = by_size(sub)
         mini[idx] = sub + next_id
-        next_id += sub.max() + 1
-    return region, mini
+        for m in range(int(sub.max()) + 1):
+            basis[next_id + m] = b
+        next_id += int(sub.max()) + 1
+    return region, mini, basis
 
 
 def shares(members: list, values) -> list:
@@ -151,10 +208,18 @@ def describe(members: list, population: list) -> dict:
     return info
 
 
-def auto_name(info: dict) -> str:
+def auto_name(info: dict, basis: str | None = None) -> str:
     styles = [s for s, v in info["styles"][:2] if v >= 0.35] or [s for s, _ in info["styles"][:1]] or ["Mixed"]
+    base = " & ".join(styles)
+    # When similarity couldn't separate the records, the split is by one field: name it by that field.
+    if basis == "decade" and info["decades"]:
+        return f"{info['decades'][0][0]} {base}".strip()
+    if basis == "country" and info["countries"]:
+        return f"{base} · {info['countries'][0][0]}"
+    if basis == "label" and info["labels"]:
+        return info["labels"][0][0]
     mood = info["moods"][0][0] if info["moods"] and info["moods"][0][1] >= 0.15 else ""
-    return " ".join(x for x in [mood, " & ".join(styles)] if x)
+    return " ".join(x for x in [mood, base] if x)
 
 
 def spread(xy: np.ndarray, iterations: int = 300) -> np.ndarray:
@@ -189,6 +254,7 @@ def add_map(releases: list, previous: dict, seed: dict | None = None) -> tuple:
         r["similar"] = [releases[j]["id"] for j in top if sim[i][j] > 0.05]
 
     z = embed(x)
+    basis: dict = {}
     if seed:
         minis = {int(k): v for k, v in seed["minis"].items()}
         mini = np.array([seed["assign"].get(str(r["id"]), -1) for r in releases])
@@ -199,7 +265,7 @@ def add_map(releases: list, previous: dict, seed: dict | None = None) -> tuple:
             mini[~known] = np.array(ids)[np.argmax(z[~known] @ centroids.T, axis=1)]
         region = np.array([minis[m]["region"] for m in mini])
     else:
-        region, mini = hierarchy(z)
+        region, mini, basis = hierarchy(z, releases)
 
     init = np.random.default_rng(0).normal(size=(n, 2))
     if sum(r["id"] in previous for r in releases) > n * 0.8:
@@ -240,7 +306,7 @@ def add_map(releases: list, previous: dict, seed: dict | None = None) -> tuple:
     for m in sorted(set(mini.tolist())):
         idx = np.where(mini == m)[0]
         info = describe([releases[i] for i in idx], releases)
-        info.update(id=m, region=int(region[idx[0]]), name=named.get(str(m), {}).get("name") or auto_name(info))
+        info.update(id=m, region=int(region[idx[0]]), name=named.get(str(m), {}).get("name") or auto_name(info, basis.get(m)))
         clusters.append(place(idx, info))
     regions = []
     for g in sorted(set(region.tolist())):
