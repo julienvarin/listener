@@ -333,7 +333,38 @@ def load_digital(path: str) -> list:
     return releases
 
 
-DETAIL_KEYS = ("country", "released", "tracks", "videos", "have", "want", "community_rating", "votes", "lowest_price", "for_sale", "stats_at")
+WIDGET_POOL = 100
+WIDGET_VIDEOS = 6
+
+
+def write_widget(releases: list, path: Path) -> None:
+    """A small, unencrypted file for the iPhone record-of-the-day widget.
+
+    It holds only public Discogs facts (title, artists, label, year, cover, YouTube videos) for a fresh random
+    sample of records that have a video, so the widget can play something. Notes, prices, the gist token and the
+    rest of the library stay in the encrypted bundle.
+    """
+    import random
+
+    playable = [r for r in releases if not r.get("digital") and r.get("videos")]
+    rand = random.Random(datetime.now(timezone.utc).date().isoformat())
+    pool = rand.sample(playable, min(WIDGET_POOL, len(playable)))
+    records = [{
+        "id": r["id"],
+        "title": r["title"],
+        "artist": ", ".join(r.get("artists") or []),
+        "label": (r.get("labels") or [{}])[0].get("name", ""),
+        "catno": (r.get("labels") or [{}])[0].get("catno", ""),
+        "year": r.get("year"),
+        "cover": r.get("cover") or r.get("thumb") or "",
+        "videos": [{"yt": v["yt"], "title": v.get("title", ""), "dur": v.get("dur", 0)} for v in r["videos"][:WIDGET_VIDEOS]],
+    } for r in pool]
+    payload = {"generated": datetime.now(timezone.utc).isoformat(timespec="seconds"), "count": len(playable), "records": records}
+    path.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+    print(f"widget: {len(records)} of {len(playable)} playable records in {path}", file=sys.stderr)
+
+
+DETAIL_KEYS = ("country","released", "tracks", "videos", "have", "want", "community_rating", "votes", "lowest_price", "for_sale", "stats_at")
 
 
 def main() -> None:
@@ -513,6 +544,7 @@ def main() -> None:
     else:
         clusters, regions = add_map([r for r in releases if not r.get("digital")], positions, seed)
     save()
+    write_widget(releases, out.parent / "widget.json")
     print(f"done: {fetched} releases fetched, bundle at {out}", file=sys.stderr)
 
 

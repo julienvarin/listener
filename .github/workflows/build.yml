@@ -70,7 +70,7 @@ jobs:
         run: |
           mkdir -p _site/data
           cp -r index.html manifest.webmanifest icon.svg icon.png css js _site/
-          cp data/library.enc _site/data/
+          cp data/library.enc data/widget.json _site/data/
           # Version every asset URL so browsers pick up a new deploy immediately.
           v=${GITHUB_SHA::8}-${GITHUB_RUN_NUMBER}
           sed -i -E "s#(from '\./[a-z]+\.js)'#\1?v=$v'#g" _site/js/*.js

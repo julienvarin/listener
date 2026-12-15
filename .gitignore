@@ -2,5 +2,6 @@
 __pycache__/
 .DS_Store
 data/library.enc
+data/widget.json
 .cluster_key
 .digital_key
